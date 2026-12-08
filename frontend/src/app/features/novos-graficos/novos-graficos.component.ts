@@ -1,17 +1,19 @@
 import { CommonModule } from '@angular/common';
 import { ChangeDetectionStrategy, Component, OnInit, computed, inject, signal } from '@angular/core';
-import { forkJoin } from 'rxjs';
+import { forkJoin, of } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import { AuthService } from '../../core/services/auth.service';
-import { DashboardData, TanqueHistoricoData, TanqueHistoricoLocal } from '../../shared/models';
+import { GraficosGerenciaisData, TanqueHistoricoData, TanqueHistoricoLocal, VariacaoEntradasSaidasData } from '../../shared/models';
 
 /**
  * Aba de TESTE com a versão nova dos gráficos (revisão de 2026-12).
- * Somente leitura: usa os mesmos endpoints do Dashboard e do Histórico do Tanque
+ * Somente leitura: usa os endpoints de Variação Entradas/Saídas, Gráficos Gerenciais
+ * e Histórico do Tanque
  * e não altera nenhum dado. As telas atuais continuam intactas até a aprovação.
  */
 
 type Unidade = 'L' | 'R';
+type Preset = 'mes_atual' | 'mes_anterior' | '30d' | '3m' | 'ano' | '12m';
 interface Tick { y: number; label: string; }
 
 // Paleta validada (CVD/contraste) — cor fixa por entidade, nunca por posição.
@@ -51,7 +53,7 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
         <div>
           <div class="hero-eyebrow"><span class="chip-teste">TESTE</span> Somente leitura · {{ filial() }}</div>
           <h1>Painel de combustível</h1>
-          <p>Últimos 12 meses · {{ periodoTexto() }}</p>
+          <p>{{ periodoTexto() }} · agrupado por {{ agrupNome() }}</p>
         </div>
         <div class="hero-acoes">
           <div class="seg" role="group" aria-label="Unidade">
@@ -61,6 +63,30 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
           <button type="button" class="btn-hero" (click)="carregar()" [disabled]="carregando()">
             <span [class.girando]="carregando()">⟳</span> Atualizar
           </button>
+        </div>
+      </div>
+
+      <div class="filtros">
+        <div class="presets" role="group" aria-label="Período">
+          @for (p of presets; track p.id) {
+            <button type="button" class="preset" [class.on]="preset() === p.id" (click)="escolherPreset(p.id)">{{ p.nome }}</button>
+          }
+        </div>
+        <div class="filtros-dir">
+          <label class="campo">De
+            <input type="date" [value]="dataInicio()" [max]="dataFim()" (change)="mudarData('ini', $any($event.target).value)" />
+          </label>
+          <label class="campo">Até
+            <input type="date" [value]="dataFim()" [min]="dataInicio()" [max]="hojeIso" (change)="mudarData('fim', $any($event.target).value)" />
+          </label>
+          <label class="campo">Agrupar
+            <select [value]="agrupamento()" (change)="mudarAgrupamento($any($event.target).value)">
+              <option value="auto">Automático</option>
+              <option value="dia">Por dia</option>
+              <option value="semana">Por semana</option>
+              <option value="mes">Por mês</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -77,7 +103,7 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
             <div class="kpi-rodape">
               @if (k.delta) {
                 <span class="delta" [class.sobe]="k.deltaSobe" [class.desce]="!k.deltaSobe">{{ k.delta }}</span>
-                <span class="kpi-sub">vs. mês anterior</span>
+                <span class="kpi-sub">vs. {{ periodoAnteriorTexto() }}</span>
               } @else {
                 <span class="kpi-sub">{{ k.sub }}</span>
               }
@@ -102,7 +128,7 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
     <div class="linha l-2-1">
       <section class="card">
         <header class="card-cab">
-          <div class="card-tit"><span class="tit-ico azul">▮▮</span><div><h2>Comprado × Vendido</h2><small>{{ unidade() === 'L' ? 'litros' : 'reais' }} por mês · clique para fixar um mês</small></div></div>
+          <div class="card-tit"><span class="tit-ico azul">▮▮</span><div><h2>Comprado × Vendido</h2><small>{{ unidade() === 'L' ? 'litros' : 'reais' }} por {{ agrupNome() }} · clique para fixar</small></div></div>
           <div class="legenda">
             <span><i [style.background]="cor.comprado"></i>Comprado</span>
             <span><i [style.background]="cor.vendido"></i>Vendido</span>
@@ -121,12 +147,14 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
               @for (b of barras(); track b.i) {
                 <rect [attr.x]="b.slotX + 2" [attr.y]="B.topo" [attr.width]="b.slotW - 4" [attr.height]="B.base - B.topo" rx="8"
                       [attr.fill]="destaque() === b.i ? '#EEF2FF' : 'transparent'" />
-                <g class="cresce" [style.animation-delay.ms]="b.i * 35">
+                <g class="cresce" [style.animation-delay.ms]="b.atraso">
                   <path [attr.d]="b.pathA" [attr.fill]="cor.comprado" [attr.opacity]="opac(b.i)" />
                   <path [attr.d]="b.pathB" [attr.fill]="cor.vendido" [attr.opacity]="opac(b.i)" />
                 </g>
-                <text [attr.x]="b.cx" [attr.y]="B.base + 20" text-anchor="middle" class="eixo" [class.forte]="destaque() === b.i">{{ b.mes }}</text>
-                <text [attr.x]="b.cx" [attr.y]="B.base + 36" text-anchor="middle" class="eixo-ano">{{ b.ano }}</text>
+                @if (b.mostraRotulo || destaque() === b.i) {
+                  <text [attr.x]="b.cx" [attr.y]="B.base + 20" text-anchor="middle" class="eixo" [class.forte]="destaque() === b.i">{{ b.rotulo }}</text>
+                  <text [attr.x]="b.cx" [attr.y]="B.base + 36" text-anchor="middle" class="eixo-ano">{{ b.rotulo2 }}</text>
+                }
               }
               <line [attr.x1]="B.x0" [attr.x2]="B.x1" [attr.y1]="B.base" [attr.y2]="B.base" class="base" />
               @for (b of barras(); track b.i) {
@@ -144,10 +172,10 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
             }
           </div>
           <details class="tabela">
-            <summary>Ver tabela dos 12 meses</summary>
+            <summary>Ver tabela do período</summary>
             <div class="tabela-wrap">
               <table>
-                <thead><tr><th>Mês</th><th>Comprado</th><th>Vendido</th><th>Diferença</th></tr></thead>
+                <thead><tr><th>Período</th><th>Comprado</th><th>Vendido</th><th>Diferença</th></tr></thead>
                 <tbody>
                   @for (l of linhasTabela(); track l.mes) {
                     <tr><td>{{ l.mes }}</td><td>{{ l.comprado }}</td><td>{{ l.vendido }}</td><td>{{ l.diferenca }}</td></tr>
@@ -161,7 +189,7 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
 
       <section class="card">
         <header class="card-cab">
-          <div class="card-tit"><span class="tit-ico verde">◐</span><div><h2>Situação dos pagamentos</h2><small>{{ tituloRosca() }}</small></div></div>
+          <div class="card-tit"><span class="tit-ico verde">◐</span><div><h2>Situação dos pagamentos</h2><small>abastecimentos de {{ periodoTexto() }}</small></div></div>
         </header>
         @if (rosca(); as r) {
           <div class="rosca-box">
@@ -182,16 +210,9 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
         } @else {
           <div class="vazio">Sem dados de situação em {{ unidade() === 'L' ? 'litros' : 'reais' }}.</div>
         }
-        @if (pendenciaMensal().length) {
-          <div class="mini-tit">Pendente por mês</div>
-          <div class="mini-barras">
-            @for (p of pendenciaMensal(); track p.mes) {
-              <div class="mini-col" [title]="p.titulo">
-                <div class="mini-trilho"><div class="mini-pend" [style.height.%]="p.pct"></div></div>
-                <span>{{ p.mes }}</span>
-              </div>
-            }
-          </div>
+        @if (rosca(); as r) {
+          <div class="mini-tit">Abastecimentos pendentes</div>
+          <div class="pend-qtd"><b>{{ r.qtdPend }}</b> abastecimentos aguardando baixa no período</div>
         }
       </section>
     </div>
@@ -201,8 +222,8 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
     <div class="linha l-1-1">
       <section class="card">
         <header class="card-cab">
-          <div class="card-tit"><span class="tit-ico teal">±</span><div><h2>Resultado bruto por mês</h2><small>vendido (R$) − comprado (R$)</small></div></div>
-          <div class="pilula">{{ resultadoTotal() }} em 12 meses</div>
+          <div class="card-tit"><span class="tit-ico teal">±</span><div><h2>Resultado bruto por {{ agrupNome() }}</h2><small>vendido (R$) − comprado (R$)</small></div></div>
+          <div class="pilula">{{ resultadoTotal() }} no período</div>
         </header>
         <svg class="chart" [attr.viewBox]="'0 0 ' + R.w + ' ' + R.h" role="img" aria-label="Resultado bruto por mês">
           @for (t of resultado().ticks; track $index) {
@@ -211,14 +232,16 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
           }
           <line [attr.x1]="R.x0" [attr.x2]="R.x1" [attr.y1]="resultado().zeroY" [attr.y2]="resultado().zeroY" class="base" />
           @for (b of resultado().barras; track b.i) {
-            <rect class="cresce" [attr.x]="b.x" [attr.y]="b.y" [attr.width]="b.w" [attr.height]="b.h" rx="4"
-                  [attr.fill]="b.positivo ? cor.resultado : cor.negativo" [attr.opacity]="opac(b.i)" [style.animation-delay.ms]="b.i * 35">
+            <rect class="cresce" [attr.x]="b.x" [attr.y]="b.y" [attr.width]="b.w" [attr.height]="b.h" rx="3"
+                  [attr.fill]="b.positivo ? cor.resultado : cor.negativo" [attr.opacity]="opac(b.i)" [style.animation-delay.ms]="b.atraso">
               <title>{{ b.titulo }}</title>
             </rect>
             @if (destaque() === b.i || b.extremo) {
               <text [attr.x]="b.cx" [attr.y]="b.rotY" text-anchor="middle" class="rotulo">{{ b.rotulo }}</text>
             }
-            <text [attr.x]="b.cx" [attr.y]="R.base + 20" text-anchor="middle" class="eixo">{{ b.mes }}</text>
+            @if (b.mostraRotulo) {
+              <text [attr.x]="b.cx" [attr.y]="R.base + 20" text-anchor="middle" class="eixo">{{ b.mes }}</text>
+            }
             <rect [attr.x]="b.slotX" [attr.y]="R.topo" [attr.width]="b.slotW" [attr.height]="R.h - R.topo" fill="transparent" class="alvo"
                   (mouseenter)="hover.set(b.i)" (mouseleave)="hover.set(null)" (click)="alternarMes(b.i)" />
           }
@@ -247,9 +270,15 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
               <text [attr.x]="p.x" [attr.y]="p.yV - 12" text-anchor="middle" class="rotulo">{{ p.rotV }}</text>
               <text [attr.x]="p.x" [attr.y]="p.yC + 22" text-anchor="middle" class="rotulo">{{ p.rotC }}</text>
             }
-            <circle [attr.cx]="p.x" [attr.cy]="p.yC" [attr.r]="destaque() === p.i ? 6 : 4" [attr.fill]="cor.comprado" stroke="#fff" stroke-width="2" />
-            <circle [attr.cx]="p.x" [attr.cy]="p.yV" [attr.r]="destaque() === p.i ? 6 : 4" [attr.fill]="cor.vendido" stroke="#fff" stroke-width="2" />
-            <text [attr.x]="p.x" [attr.y]="P.base + 20" text-anchor="middle" class="eixo">{{ p.mes }}</text>
+            @if (p.temC) {
+              <circle [attr.cx]="p.x" [attr.cy]="p.yC" [attr.r]="destaque() === p.i ? 6 : p.raio" [attr.fill]="cor.comprado" stroke="#fff" stroke-width="2" />
+            }
+            @if (p.temV) {
+              <circle [attr.cx]="p.x" [attr.cy]="p.yV" [attr.r]="destaque() === p.i ? 6 : p.raio" [attr.fill]="cor.vendido" stroke="#fff" stroke-width="2" />
+            }
+            @if (p.mostraRotulo) {
+              <text [attr.x]="p.x" [attr.y]="P.base + 20" text-anchor="middle" class="eixo">{{ p.mes }}</text>
+            }
             <rect [attr.x]="p.slotX" [attr.y]="P.topo" [attr.width]="p.slotW" [attr.height]="P.h - P.topo" fill="transparent" class="alvo"
                   (mouseenter)="hover.set(p.i)" (mouseleave)="hover.set(null)" (click)="alternarMes(p.i)" />
           }
@@ -335,15 +364,25 @@ const EST = { w: 560, h: 220, x0: 60, x1: 550, topo: 10, base: 180, diasHist: 30
     .btn-hero:hover { background: rgba(255,255,255,.12); }
     .girando { display: inline-block; animation: gira 1s linear infinite; }
     @keyframes gira { to { transform: rotate(360deg); } }
+    .filtros { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; flex-wrap: wrap; padding: 12px; border-radius: 14px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.1); }
+    .presets { display: flex; gap: 6px; flex-wrap: wrap; }
+    .preset { border: 1px solid rgba(255,255,255,.18); background: transparent; color: #E2E8F0; border-radius: 999px; padding: 8px 14px; min-height: 36px; cursor: pointer; font: inherit; font-size: 13px; font-weight: 600; }
+    .preset:hover { background: rgba(255,255,255,.08); }
+    .preset.on { background: var(--amarelo); border-color: var(--amarelo); color: #111827; }
+    .filtros-dir { display: flex; gap: 10px; flex-wrap: wrap; }
+    .campo { display: flex; flex-direction: column; gap: 4px; font-size: 11px; font-weight: 700; color: #CBD5E1; text-transform: uppercase; letter-spacing: .05em; }
+    .campo input, .campo select { min-height: 38px; border-radius: 10px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.08); color: #F8FAFC; padding: 0 10px; font: inherit; font-size: 14px; text-transform: none; letter-spacing: 0; color-scheme: dark; }
+    .campo select option { color: #0F172A; }
+    .pend-qtd { font-size: 14px; color: #334155; background: #FFF7ED; border-radius: 10px; padding: 10px 12px; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; }
     .kpi { position: relative; overflow: hidden; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 16px; padding: 16px 16px 44px; display: flex; flex-direction: column; gap: 6px; }
     .kpi-topo { display: flex; align-items: center; gap: 8px; }
     .kpi-ico { width: 28px; height: 28px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; color: #fff; font-weight: 700; }
     .kpi-titulo { font-size: 13px; color: #CBD5E1; font-weight: 600; }
     .kpi-valor { font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
-    .kpi-rodape { display: flex; gap: 8px; align-items: center; font-size: 12px; }
+    .kpi-rodape { display: flex; gap: 6px 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
     .kpi-sub { color: #94A3B8; }
-    .delta { font-weight: 700; padding: 2px 8px; border-radius: 999px; }
+    .delta { font-weight: 700; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
     .delta.sobe { background: rgba(22,163,74,.2); color: #86EFAC; }
     .delta.desce { background: rgba(220,38,38,.2); color: #FCA5A5; }
     .spark { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 40px; }
@@ -454,63 +493,95 @@ export class NovosGraficosComponent implements OnInit {
   readonly R = RES;
   readonly P = PRE;
   readonly EST = EST;
+  readonly hojeIso = isoLocal(new Date());
+
+  readonly presets: { id: Preset; nome: string }[] = [
+    { id: 'mes_atual', nome: 'Mês atual' },
+    { id: 'mes_anterior', nome: 'Mês anterior' },
+    { id: '30d', nome: 'Últimos 30 dias' },
+    { id: '3m', nome: 'Últimos 3 meses' },
+    { id: 'ano', nome: 'Este ano' },
+    { id: '12m', nome: 'Últimos 12 meses' },
+  ];
 
   carregando = signal(false);
   erro = signal<string | null>(null);
-  dashboard = signal<DashboardData | null>(null);
+  variacao = signal<VariacaoEntradasSaidasData | null>(null);
+  gerencial = signal<GraficosGerenciaisData | null>(null);
   historico = signal<TanqueHistoricoData | null>(null);
   unidade = signal<Unidade>('L');
   hover = signal<number | null>(null);
-  mesSelecionado = signal<number | null>(null);
+  selecionado = signal<number | null>(null);
 
-  destaque = computed(() => this.hover() ?? this.mesSelecionado());
+  // Filtros — começa no mês atual.
+  preset = signal<Preset | 'personalizado'>('mes_atual');
+  dataInicio = signal(intervaloDoPreset('mes_atual')[0]);
+  dataFim = signal(intervaloDoPreset('mes_atual')[1]);
+  agrupamento = signal<'auto' | 'dia' | 'semana' | 'mes'>('auto');
+
+  destaque = computed(() => this.hover() ?? this.selecionado());
   filial = computed(() => this.auth.getGaragem() ?? '');
+  /** Compatibilidade com o template (o painel inteiro existe quando a série chega). */
+  dashboard = computed(() => this.variacao());
 
-  private meses = computed(() =>
-    [...(this.dashboard()?.comparativo_12_meses ?? [])].sort((a, b) => String(a.mes_ref).localeCompare(String(b.mes_ref))),
-  );
+  private pontos = computed(() => this.variacao()?.serie_temporal ?? []);
 
-  temValores = computed(() => this.meses().some(m => Number(m.comprado_valor ?? 0) > 0 || Number(m.vendido_valor ?? 0) > 0));
-
-  periodoTexto = computed(() => {
-    const m = this.meses();
-    return m.length ? `${this.nomeMes(String(m[0].mes_ref))} a ${this.nomeMes(String(m[m.length - 1].mes_ref))}` : '—';
+  agrupNome = computed(() => {
+    const a = this.variacao()?.periodo?.agrupamento ?? (this.agrupamento() === 'auto' ? 'dia' : this.agrupamento());
+    return a === 'mes' ? 'mês' : a;
   });
+
+  periodoTexto = computed(() => `${dataBr(this.dataInicio())} a ${dataBr(this.dataFim())}`);
+
+  periodoAnteriorTexto = computed(() => {
+    const pa = this.variacao()?.periodo?.periodo_anterior;
+    return pa ? `${dataBr(pa.data_inicio).slice(0, 5)} a ${dataBr(pa.data_fim).slice(0, 5)}` : 'período anterior';
+  });
+
+  temValores = computed(() => this.pontos().some(p => Number(p.entradas_valor ?? 0) > 0 || Number(p.saidas_valor ?? 0) > 0));
 
   private serie = computed(() => {
     const r = this.unidade() === 'R';
-    return this.meses().map(m => ({
-      ref: String(m.mes_ref ?? ''),
-      comprado: Number((r ? m.comprado_valor : m.comprado_litros) ?? 0),
-      vendido: Number((r ? m.vendido_valor : m.vendido_litros) ?? 0),
+    return this.pontos().map(p => ({
+      rotulo: String(p.label ?? ''),
+      completo: String(p.label_completo || p.label || ''),
+      comprado: Number((r ? p.entradas_valor : p.entradas_litros) ?? 0),
+      vendido: Number((r ? p.saidas_valor : p.saidas_litros) ?? 0),
     }));
   });
 
+  /** De quantos em quantos pontos mostrar rótulo no eixo, para não embolar. */
+  private passoRotulo = computed(() => Math.max(1, Math.ceil(this.pontos().length / 14)));
+  /** Gráficos de meia largura cabem menos rótulos. */
+  private passoRotuloPequeno = computed(() => Math.max(1, Math.ceil(this.pontos().length / 7)));
+
   /* ---------------- KPIs do topo ---------------- */
   kpis = computed(() => {
-    const s = this.serie();
-    const m = this.meses();
-    const soma = (f: (x: typeof s[number]) => number) => s.reduce((a, x) => a + f(x), 0);
-    const delta = (vals: number[]) => {
-      if (vals.length < 2 || !vals[vals.length - 2]) return null;
-      const d = (vals[vals.length - 1] - vals[vals.length - 2]) / Math.abs(vals[vals.length - 2]);
-      return { txt: `${d >= 0 ? '▲' : '▼'} ${nf1.format(Math.abs(d * 100))}%`, sobe: d >= 0 };
-    };
-    const vc = s.map(x => x.comprado);
-    const vv = s.map(x => x.vendido);
-    const resultado = m.map(x => Number(x.vendido_valor ?? 0) - Number(x.comprado_valor ?? 0));
-    const tanque = Number(this.dashboard()?.totais?.combustivel_tanque_litros ?? NaN);
-    const dc = delta(vc), dv = delta(vv), dr = delta(resultado);
+    const v = this.variacao();
+    if (!v) return [];
+    const t = v.totais, c = v.comparativo, r = this.unidade() === 'R';
+    const delta = (pct: number | null | undefined) =>
+      pct === null || pct === undefined || !isFinite(Number(pct)) ? null : { txt: `${pct >= 0 ? '▲' : '▼'} ${nf1.format(Math.abs(pct))}%`, sobe: pct >= 0 };
+    const vc = this.serie().map(x => x.comprado);
+    const vv = this.serie().map(x => x.vendido);
+    const res = this.pontos().map(p => Number(p.saidas_valor ?? 0) - Number(p.entradas_valor ?? 0));
+    const dc = delta(r ? c?.var_entradas_valor_pct : c?.var_entradas_litros_pct);
+    const dv = delta(r ? c?.var_saidas_valor_pct : c?.var_saidas_litros_pct);
+    const resAtual = Number(t.saidas_valor ?? 0) - Number(t.entradas_valor ?? 0);
+    const ta = v.totais_anterior;
+    const resAnt = ta ? Number(ta.saidas_valor ?? 0) - Number(ta.entradas_valor ?? 0) : 0;
+    const dr = resAnt ? delta(((resAtual - resAnt) / Math.abs(resAnt)) * 100) : null;
+    const tanque = Number(this.gerencial()?.totais?.tanque_litros ?? NaN);
 
     const lista: any[] = [
-      { titulo: 'Comprado (12 meses)', icone: '↓', cor: COR.comprado, valor: this.formatarCurto(soma(x => x.comprado)), delta: dc?.txt, deltaSobe: dc?.sobe, ...this.spark(vc) },
-      { titulo: 'Vendido (12 meses)', icone: '↑', cor: COR.vendido, valor: this.formatarCurto(soma(x => x.vendido)), delta: dv?.txt, deltaSobe: dv?.sobe, ...this.spark(vv) },
+      { titulo: 'Comprado', icone: '↓', cor: COR.comprado, valor: this.formatarCurto(r ? t.entradas_valor : t.entradas_litros), delta: dc?.txt, deltaSobe: dc?.sobe, ...this.spark(vc) },
+      { titulo: 'Vendido', icone: '↑', cor: COR.vendido, valor: this.formatarCurto(r ? t.saidas_valor : t.saidas_litros), delta: dv?.txt, deltaSobe: dv?.sobe, ...this.spark(vv) },
     ];
     if (this.temValores()) {
-      lista.push({ titulo: 'Resultado bruto (12 meses)', icone: '±', cor: COR.resultado, valor: nfBRL0.format(resultado.reduce((a, b) => a + b, 0)), delta: dr?.txt, deltaSobe: dr?.sobe, ...this.spark(resultado) });
+      lista.push({ titulo: 'Resultado bruto', icone: '±', cor: COR.resultado, valor: nfBRL0.format(resAtual), delta: dr?.txt, deltaSobe: dr?.sobe, ...this.spark(res) });
     }
     if (!isNaN(tanque)) {
-      lista.push({ titulo: 'Estoque no tanque', icone: '⛽', cor: '#64748B', valor: this.litros(tanque), sub: 'nível atual da filial' });
+      lista.push({ titulo: 'Estoque no tanque', icone: '⛽', cor: '#64748B', valor: this.litros(tanque), sub: 'nível atual · não depende do filtro' });
     }
     return lista;
   });
@@ -530,16 +601,18 @@ export class NovosGraficosComponent implements OnInit {
     if (!s.length) return [];
     const { topo } = this.escala();
     const slot = (BAR.x1 - BAR.x0) / s.length;
+    const larg = Math.max(3, Math.min(BAR.larg, slot * 0.34));
+    const folga = larg > 6 ? 2 : 1;
     const h = (v: number) => (Math.max(0, v) / topo) * (BAR.base - BAR.topo);
+    const passo = this.passoRotulo();
     return s.map((x, i) => {
       const cx = BAR.x0 + slot * i + slot / 2;
-      const [ano] = x.ref.split('-');
-      const anoAnt = i > 0 ? s[i - 1].ref.split('-')[0] : null;
+      const [l1, l2] = quebraRotulo(x.rotulo);
       return {
         i, cx, slotX: BAR.x0 + slot * i, slotW: slot,
-        pathA: barraTopo(cx - BAR.larg - BAR.folga / 2, BAR.base, BAR.larg, h(x.comprado)),
-        pathB: barraTopo(cx + BAR.folga / 2, BAR.base, BAR.larg, h(x.vendido)),
-        mes: this.mesCurto(x.ref), ano: i === 0 || ano !== anoAnt ? ano : '',
+        pathA: barraTopo(cx - larg - folga / 2, BAR.base, larg, h(x.comprado)),
+        pathB: barraTopo(cx + folga / 2, BAR.base, larg, h(x.vendido)),
+        rotulo: l1, rotulo2: l2, mostraRotulo: i % passo === 0, atraso: Math.min(i * 25, 600),
       };
     });
   });
@@ -552,7 +625,7 @@ export class NovosGraficosComponent implements OnInit {
     const dif = s[i].comprado - s[i].vendido;
     return {
       esq: Math.min(82, Math.max(18, ((BAR.x0 + slot * i + slot / 2) / BAR.w) * 100)),
-      titulo: this.nomeMes(s[i].ref),
+      titulo: s[i].completo,
       comprado: this.formatar(s[i].comprado),
       vendido: this.formatar(s[i].vendido),
       diferenca: (dif >= 0 ? '+' : '−') + this.formatar(Math.abs(dif)),
@@ -561,62 +634,33 @@ export class NovosGraficosComponent implements OnInit {
 
   linhasTabela = computed(() => this.serie().map(s => {
     const d = s.comprado - s.vendido;
-    return { mes: this.nomeMes(s.ref), comprado: this.formatar(s.comprado), vendido: this.formatar(s.vendido), diferenca: (d >= 0 ? '+' : '−') + this.formatar(Math.abs(d)) };
+    return { mes: s.completo, comprado: this.formatar(s.comprado), vendido: this.formatar(s.vendido), diferenca: (d >= 0 ? '+' : '−') + this.formatar(Math.abs(d)) };
   }));
 
-  /* ---------------- Situação ---------------- */
+  /* ---------------- Situação (período filtrado) ---------------- */
   rosca = computed(() => {
-    const d = this.dashboard();
-    if (!d) return null;
+    const t = this.gerencial()?.totais;
+    if (!t) return null;
     const r = this.unidade() === 'R';
-    const sel = this.mesSelecionado();
-    let pago: number | null = null, pend: number | null = null;
-    if (sel !== null && this.meses()[sel]) {
-      const m = this.meses()[sel];
-      pago = (r ? m.vendido_valor_pago : m.vendido_litros_pago) ?? null;
-      pend = (r ? m.vendido_valor_pendente : m.vendido_litros_pendente) ?? null;
-    } else {
-      const st = (n: string) => d.status_resumo?.find(s => String(s.status).toLowerCase() === n);
-      pago = (r ? st('pago')?.valor_total : st('pago')?.litros_total) ?? null;
-      pend = (r ? st('pendente')?.valor_total : st('pendente')?.litros_total) ?? null;
-    }
-    if (pago === null && pend === null) return null;
-    const vP = Number(pago ?? 0), vN = Number(pend ?? 0), tot = vP + vN;
+    const vendido = Number((r ? t.vendido_valor : t.vendido_litros) ?? 0);
+    const pend = Math.max(0, Number((r ? t.pendente_baixa_valor : t.pendente_baixa_litros) ?? 0));
+    const pago = Math.max(0, vendido - pend);
+    const tot = pago + pend;
     if (tot <= 0) return null;
-    const C = 2 * Math.PI * 62, f = vP / tot, gap = f > 0 && f < 1 ? 3 : 0;
+    const C = 2 * Math.PI * 62, f = pago / tot, gap = f > 0 && f < 1 ? 3 : 0;
     const pct = (x: number) => nf1.format(x * 100) + '%';
     return {
-      pago: this.formatar(vP), pendente: this.formatar(vN), pctPago: pct(f), pctPend: pct(1 - f),
+      pago: this.formatar(pago), pendente: this.formatar(pend), pctPago: pct(f), pctPend: pct(1 - f),
       dashPago: `${Math.max(0, C * f - gap)} ${C}`, dashPend: `${Math.max(0, C * (1 - f) - gap)} ${C}`, offPend: `${-C * f}`,
       aria: `Pago ${pct(f)}, pendente ${pct(1 - f)}`,
+      qtdPend: nfInt.format(Number(t.pendente_baixa_total ?? 0)),
     };
-  });
-
-  tituloRosca = computed(() => {
-    const sel = this.mesSelecionado();
-    const m = sel !== null ? this.meses()[sel] : null;
-    return m ? this.nomeMes(String(m.mes_ref)) : 'período do Dashboard';
-  });
-
-  pendenciaMensal = computed(() => {
-    const r = this.unidade() === 'R';
-    const lista = this.meses().map(m => {
-      const p = Number((r ? m.vendido_valor_pago : m.vendido_litros_pago) ?? NaN);
-      const n = Number((r ? m.vendido_valor_pendente : m.vendido_litros_pendente) ?? NaN);
-      return { m, p, n };
-    });
-    if (!lista.some(x => !isNaN(x.p) || !isNaN(x.n))) return [];
-    return lista.map(({ m, p, n }) => {
-      const tot = (isNaN(p) ? 0 : p) + (isNaN(n) ? 0 : n);
-      const pct = tot > 0 ? ((isNaN(n) ? 0 : n) / tot) * 100 : 0;
-      return { mes: this.mesCurto(String(m.mes_ref)).charAt(0).toUpperCase(), pct, titulo: `${this.nomeMes(String(m.mes_ref))}: ${nf1.format(pct)}% pendente` };
-    });
   });
 
   /* ---------------- Resultado bruto ---------------- */
   resultado = computed(() => {
-    const m = this.meses();
-    const vals = m.map(x => Number(x.vendido_valor ?? 0) - Number(x.comprado_valor ?? 0));
+    const pts = this.pontos();
+    const vals = pts.map(p => Number(p.saidas_valor ?? 0) - Number(p.entradas_valor ?? 0));
     const max = Math.max(0, ...vals), min = Math.min(0, ...vals);
     const { topo, passo } = escalaRedonda(Math.max(max, -min) || 1, 3);
     const lo = min < 0 ? -passo * Math.ceil(-min / passo) : 0;
@@ -626,49 +670,64 @@ export class NovosGraficosComponent implements OnInit {
     const ticks: Tick[] = [];
     for (let v = lo; v <= hi + passo / 2; v += passo) ticks.push({ y: sy(v), label: this.rotuloEixo(v, 'R') });
     const slot = (RES.x1 - RES.x0) / Math.max(1, vals.length);
-    const w = Math.min(28, slot * 0.6);
+    const w = Math.max(3, Math.min(28, slot * 0.6));
     const iMax = vals.indexOf(Math.max(...vals)), iMin = vals.indexOf(Math.min(...vals));
+    const passoR = this.passoRotuloPequeno();
     const barras = vals.map((v, i) => {
       const cx = RES.x0 + slot * i + slot / 2;
-      const y = v >= 0 ? sy(v) : zeroY;
       return {
-        i, cx, x: cx - w / 2, w, y, h: Math.abs(sy(v) - zeroY), positivo: v >= 0, slotX: RES.x0 + slot * i, slotW: slot,
-        mes: this.mesCurto(String(m[i].mes_ref)), rotulo: this.curtoBRL(v), rotY: v >= 0 ? sy(v) - 6 : sy(v) + 14,
-        extremo: i === iMax || i === iMin, titulo: `${this.nomeMes(String(m[i].mes_ref))}: ${nfBRL.format(v)}`,
+        i, cx, x: cx - w / 2, w, y: v >= 0 ? sy(v) : zeroY, h: Math.abs(sy(v) - zeroY), positivo: v >= 0, slotX: RES.x0 + slot * i, slotW: slot,
+        mes: quebraRotulo(String(pts[i].label ?? ''))[0], mostraRotulo: i % passoR === 0, rotulo: this.curtoBRL(v), rotY: v >= 0 ? sy(v) - 6 : sy(v) + 14,
+        extremo: vals.length > 1 && (i === iMax || i === iMin), atraso: Math.min(i * 25, 600),
+        titulo: `${pts[i].label_completo || pts[i].label}: ${nfBRL.format(v)}`,
       };
     });
     return { ticks, zeroY, barras };
   });
 
-  resultadoTotal = computed(() => nfBRL0.format(this.meses().reduce((a, x) => a + Number(x.vendido_valor ?? 0) - Number(x.comprado_valor ?? 0), 0)));
+  resultadoTotal = computed(() => {
+    const t = this.variacao()?.totais;
+    return nfBRL0.format(t ? Number(t.saidas_valor ?? 0) - Number(t.entradas_valor ?? 0) : 0);
+  });
 
   /* ---------------- Preço médio por litro ---------------- */
   precos = computed(() => {
-    const m = this.meses();
-    const pc = m.map(x => (Number(x.comprado_litros) > 0 ? Number(x.comprado_valor ?? 0) / Number(x.comprado_litros) : NaN));
-    const pv = m.map(x => (Number(x.vendido_litros) > 0 ? Number(x.vendido_valor ?? 0) / Number(x.vendido_litros) : NaN));
-    const todos = [...pc, ...pv].filter(v => isFinite(v) && v > 0);
+    const pts = this.pontos();
+    const preco = (valor: number, litros: number) => (litros > 0 && valor > 0 ? valor / litros : NaN);
+    const pc = pts.map(p => preco(Number(p.entradas_valor ?? 0), Number(p.entradas_litros ?? 0)));
+    const pv = pts.map(p => preco(Number(p.saidas_valor ?? 0), Number(p.saidas_litros ?? 0)));
+    const todos = [...pc, ...pv].filter(v => isFinite(v));
     const lo0 = todos.length ? Math.min(...todos) : 0, hi0 = todos.length ? Math.max(...todos) : 1;
-    // Eixo de preço não começa em zero de propósito (é linha, não barra): faixa útil com folga.
+    // Eixo de preço não começa em zero de propósito (é linha, não barra).
     const passo = [0.05, 0.1, 0.2, 0.25, 0.5, 1].find(p => (hi0 - lo0) / p <= 4) ?? 1;
     const lo = Math.floor(lo0 / passo) * passo - passo, hi = Math.ceil(hi0 / passo) * passo + passo / 2;
     const sy = (v: number) => PRE.base - ((v - lo) / (hi - lo)) * (PRE.base - PRE.topo);
-    const slot = (PRE.x1 - PRE.x0) / Math.max(1, m.length);
-    const xs = m.map((_, i) => PRE.x0 + slot * i + slot / 2);
-    const linha = (arr: number[]) => arr.map((v, i) => (isFinite(v) ? `${i && isFinite(arr[i - 1]) ? 'L' : 'M'}${xs[i].toFixed(1)},${sy(v).toFixed(1)}` : '')).join('');
-    const validos = m.map((_, i) => i).filter(i => isFinite(pc[i]) && isFinite(pv[i]));
-    const faixa = validos.length
+    const slot = (PRE.x1 - PRE.x0) / Math.max(1, pts.length);
+    const xs = pts.map((_, i) => PRE.x0 + slot * i + slot / 2);
+    // Dias sem compra (comum: nota não entra todo dia) ficam sem ponto; a linha liga os dias que têm preço.
+    const linha = (arr: number[]) => {
+      let d = '', primeiro = true;
+      arr.forEach((v, i) => { if (isFinite(v)) { d += `${primeiro ? 'M' : 'L'}${xs[i].toFixed(1)},${sy(v).toFixed(1)}`; primeiro = false; } });
+      return d;
+    };
+    const validos = pts.map((_, i) => i).filter(i => isFinite(pc[i]) && isFinite(pv[i]));
+    const faixa = validos.length > 1
       ? 'M' + validos.map(i => `${xs[i].toFixed(1)},${sy(pv[i]).toFixed(1)}`).join('L') + 'L' + [...validos].reverse().map(i => `${xs[i].toFixed(1)},${sy(pc[i]).toFixed(1)}`).join('L') + 'Z'
       : '';
     const ticks: Tick[] = [];
     for (let v = Math.ceil(lo / passo) * passo; v <= hi; v += passo) ticks.push({ y: sy(v), label: 'R$ ' + nf2.format(v) });
-    const margens = validos.map(i => pv[i] - pc[i]);
+    const t = this.variacao()?.totais;
+    const margem = t && Number(t.preco_medio_saida) > 0 && Number(t.preco_medio_entrada) > 0 ? Number(t.preco_medio_saida) - Number(t.preco_medio_entrada) : NaN;
+    const passoR = this.passoRotuloPequeno();
+    const raio = pts.length > 40 ? 2.5 : 4;
     return {
       ticks, faixa, linhaC: linha(pc), linhaV: linha(pv),
-      pontos: m.map((x, i) => ({ i, x: xs[i], yC: sy(isFinite(pc[i]) ? pc[i] : lo), yV: sy(isFinite(pv[i]) ? pv[i] : lo), slotX: PRE.x0 + slot * i, slotW: slot,
-        mes: this.mesCurto(String(x.mes_ref)), rotC: isFinite(pc[i]) ? 'R$ ' + nf2.format(pc[i]) : '—', rotV: isFinite(pv[i]) ? 'R$ ' + nf2.format(pv[i]) : '—' }))
-        .filter((_, i) => isFinite(pc[i]) || isFinite(pv[i])),
-      margemMedia: margens.length ? 'R$ ' + nf2.format(margens.reduce((a, b) => a + b, 0) / margens.length) : '—',
+      pontos: pts.map((p, i) => ({
+        i, x: xs[i], yC: sy(isFinite(pc[i]) ? pc[i] : lo), yV: sy(isFinite(pv[i]) ? pv[i] : lo), temC: isFinite(pc[i]), temV: isFinite(pv[i]), raio,
+        slotX: PRE.x0 + slot * i, slotW: slot, mes: quebraRotulo(String(p.label ?? ''))[0], mostraRotulo: i % passoR === 0,
+        rotC: isFinite(pc[i]) ? 'R$ ' + nf2.format(pc[i]) : '—', rotV: isFinite(pv[i]) ? 'R$ ' + nf2.format(pv[i]) : '—',
+      })),
+      margemMedia: isFinite(margem) ? 'R$ ' + nf2.format(margem) : '—',
     };
   });
 
@@ -677,26 +736,63 @@ export class NovosGraficosComponent implements OnInit {
 
   ngOnInit(): void { this.carregar(); }
 
+  escolherPreset(p: Preset): void {
+    const [ini, fim] = intervaloDoPreset(p);
+    this.preset.set(p);
+    this.dataInicio.set(ini);
+    this.dataFim.set(fim);
+    this.carregar();
+  }
+
+  mudarData(qual: 'ini' | 'fim', valor: string): void {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(valor)) return;
+    if (qual === 'ini') this.dataInicio.set(valor); else this.dataFim.set(valor);
+    if (this.dataInicio() > this.dataFim()) {
+      // Mantém o intervalo válido em vez de mandar datas invertidas.
+      if (qual === 'ini') this.dataFim.set(valor); else this.dataInicio.set(valor);
+    }
+    this.preset.set('personalizado');
+    this.carregar();
+  }
+
+  mudarAgrupamento(valor: string): void {
+    this.agrupamento.set((['dia', 'semana', 'mes'].includes(valor) ? valor : 'auto') as any);
+    this.carregar();
+  }
+
+  private requisicao = 0;
+
   carregar(): void {
+    const id = ++this.requisicao;
     this.carregando.set(true);
     this.erro.set(null);
-    const fim = new Date();
-    const ini = new Date(fim.getFullYear(), fim.getMonth(), fim.getDate() - EST.diasHist);
+    this.selecionado.set(null);
+    const periodo = { data_inicio: this.dataInicio(), data_fim: this.dataFim() };
+    const hoje = new Date();
+    const iniTanque = new Date(hoje.getFullYear(), hoje.getMonth(), hoje.getDate() - EST.diasHist);
     forkJoin({
-      dashboard: this.api.getDashboard(),
-      historico: this.api.getTanqueHistoricoPrivado({ data_inicio: isoLocal(ini), data_fim: isoLocal(fim) }),
+      variacao: this.api.getVariacaoEntradasSaidas({ ...periodo, agrupamento: this.agrupamento() }),
+      gerencial: this.api.getGraficosGerenciais(periodo),
+      // O estoque é sempre "de hoje": a projeção não segue o filtro.
+      historico: this.historico() ? of(this.historico()!) : this.api.getTanqueHistoricoPrivado({ data_inicio: isoLocal(iniTanque), data_fim: isoLocal(hoje) }),
     }).subscribe({
-      next: ({ dashboard, historico }) => {
-        this.dashboard.set(dashboard);
+      next: ({ variacao, gerencial, historico }) => {
+        if (id !== this.requisicao) return; // resposta de um filtro antigo
+        this.variacao.set(variacao);
+        this.gerencial.set(gerencial);
         this.historico.set(historico);
         if (!this.temValores()) this.unidade.set('L');
         this.carregando.set(false);
       },
-      error: () => { this.erro.set('Não foi possível carregar os dados. Tente atualizar.'); this.carregando.set(false); },
+      error: () => {
+        if (id !== this.requisicao) return;
+        this.erro.set('Não foi possível carregar os dados desse período. Tente novamente.');
+        this.carregando.set(false);
+      },
     });
   }
 
-  alternarMes(i: number): void { this.mesSelecionado.update(a => (a === i ? null : i)); }
+  alternarMes(i: number): void { this.selecionado.update(a => (a === i ? null : i)); }
   opac(i: number): number { const d = this.destaque(); return d === null || d === i ? 1 : 0.3; }
   litros(v: number): string { return `${nfInt.format(Math.round(v))} L`; }
   diasTexto(d: number): string { return d > 60 ? '+60 dias' : `${nf1.format(d)} dias`; }
@@ -785,4 +881,30 @@ function barraTopo(x: number, base: number, w: number, h: number): string {
 
 function isoLocal(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/** Intervalo [início, fim] (AAAA-MM-DD, horário local) de cada atalho de período. */
+function intervaloDoPreset(p: Preset): [string, string] {
+  const h = new Date();
+  const d = (a: number, m: number, dia: number) => isoLocal(new Date(a, m, dia));
+  const hoje = isoLocal(h);
+  switch (p) {
+    case 'mes_anterior': return [d(h.getFullYear(), h.getMonth() - 1, 1), d(h.getFullYear(), h.getMonth(), 0)];
+    case '30d': return [d(h.getFullYear(), h.getMonth(), h.getDate() - 29), hoje];
+    case '3m': return [d(h.getFullYear(), h.getMonth() - 2, 1), hoje];
+    case 'ano': return [d(h.getFullYear(), 0, 1), hoje];
+    case '12m': return [d(h.getFullYear(), h.getMonth() - 11, 1), hoje];
+    default: return [d(h.getFullYear(), h.getMonth(), 1), hoje];
+  }
+}
+
+function dataBr(iso: string): string {
+  const [a, m, d] = String(iso ?? '').slice(0, 10).split('-');
+  return d && m && a ? `${d}/${m}/${a}` : String(iso ?? '');
+}
+
+/** Quebra rótulos longos ("Sem 49 2026") em duas linhas para o eixo. */
+function quebraRotulo(r: string): [string, string] {
+  const i = r.indexOf(' ');
+  return i > 0 && r.length > 6 ? [r.slice(0, i), r.slice(i + 1)] : [r, ''];
 }
