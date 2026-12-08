@@ -43,6 +43,12 @@ export const routes: Routes = [
         loadComponent: () => import('./features/graficos-gerenciais/graficos-gerenciais.component').then(m => m.GraficosGerenciaisComponent)
       },
       {
+        // Aba de TESTE com os gráficos corrigidos (somente leitura)
+        path: 'novos-graficos',
+        canActivate: [adminGuard],
+        loadComponent: () => import('./features/novos-graficos/novos-graficos.component').then(m => m.NovosGraficosComponent)
+      },
+      {
         path: 'variacao-entradas-saidas',
         canActivate: [adminVisualizadorGuard],
         loadComponent: () => import('./features/variacao-entradas-saidas/variacao-entradas-saidas.component').then(m => m.VariacaoEntradasSaidasComponent)

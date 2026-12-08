@@ -762,6 +762,7 @@ export class ShellComponent implements OnInit, OnDestroy {
   navItems: NavItem[] = [
     { label: 'Dashboard',        icon: '📊', route: '/dashboard', group: 'Principal', adminOnly: true },
     { label: 'Gráficos',         icon: '📉', route: '/graficos', group: 'Principal', adminOnly: true },
+    { label: 'Novos Gráficos (TESTE)', icon: '🧪', route: '/novos-graficos', group: 'Principal', adminOnly: true },
     { label: 'Variação Entradas/Saídas', icon: '🔄', route: '/variacao-entradas-saidas', group: 'Principal', allowedRoles: ['admin', 'visualizador'] },
     { label: 'Pergunte ao Pingo', icon: '', image: 'assets/pingo-mascote.png', route: '/dashboard-operacional', group: 'Principal', adminOnly: true },
     { label: 'Abastecimentos',   icon: '⛽', route: '/abastecimentos', group: 'Principal' },
